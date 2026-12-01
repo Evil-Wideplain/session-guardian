@@ -289,12 +289,26 @@ export class RetrievalCompactionEngine implements CompactionService {
    *
    * 只检查 `ctx.sessionQuery` 服务不够：它可能在、但面向模型的工具没注册，
    * 或者搜索被配置成关闭（`openAt: never`）。检查点只在工具真的存在时才点名它。
+   *
+   * 读工具表走 `ctx.get('tools')` 而不是 `ctx.tools`：属性访问要求本行在
+   * `inject` 里声明 `tools`，而压缩行只强依赖 `tokenMeter`——工具表缺席应当
+   * 降级成「检查点不提检索」，不是让整行加载失败。未声明注入时属性访问会直接
+   * 抛错，抛错再被吞掉就会恒判为「没有工具」：那正是检查点在工具明明挂着的
+   * 部署里也写「No history-search tool is mounted」的原因。
+   *
+   * 兜底只覆盖 `get` 本身失败（服务代理异常等）：记一条带原因的 warn 留痕，
+   * 再按不可用处理——正文判据不值得让一次压缩失败，但也不能毫无痕迹。
    * @returns 检索工具是否可用。
    */
   protected retrievalAvailable(): boolean {
     try {
-      return this.ctx.tools.get?.('session_event_search') !== undefined
-    } catch {
+      const tools = this.ctx.get('tools')
+      return tools?.get?.('session_event_search') !== undefined
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.ctx.logger?.warn?.(
+        `[session-guardian/compaction] cannot read the tools service; checkpoint falls back to no-retrieval: ${message}`,
+      )
       return false
     }
   }
